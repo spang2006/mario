@@ -1,0 +1,541 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>跳跳跳健康問答</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: #172313;
+      font-family: "Noto Sans TC", "Microsoft JhengHei", sans-serif;
+      color: #fff;
+    }
+    .wrap {
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 14px;
+      padding: 16px;
+    }
+    .toolbar {
+      width: min(1280px, 100%);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .hud, .btns { display: flex; gap: 10px; flex-wrap: wrap; }
+    .pill {
+      background: rgba(255,255,255,0.12);
+      border: 2px solid rgba(255,255,255,0.18);
+      padding: 10px 14px;
+      border-radius: 14px;
+      font-weight: 700;
+      backdrop-filter: blur(6px);
+    }
+    button {
+      border: none;
+      border-radius: 14px;
+      padding: 11px 18px;
+      font-size: 1rem;
+      font-weight: 800;
+      cursor: pointer;
+    }
+    .start { background: #77d84a; color: #18300d; }
+    .restart { background: #fff; color: #1c2e12; }
+    .stage {
+      position: relative;
+      width: min(1280px, 100%);
+      background: #24341d;
+      border-radius: 22px;
+      overflow: hidden;
+      box-shadow: 0 20px 60px rgba(0,0,0,0.35);
+      border: 3px solid rgba(255,255,255,0.08);
+    }
+    .win-restart {
+      position: absolute;
+      left: 50%;
+      top: 73%;
+      transform: translate(-50%, -50%);
+      display: none;
+      z-index: 10;
+      background: linear-gradient(180deg, #ffe66d, #ffb703);
+      color: #3a2600;
+      border: 4px solid rgba(255,255,255,0.95);
+      box-shadow: 0 10px 24px rgba(0,0,0,0.32);
+      padding: 14px 34px;
+      font-size: 1.15rem;
+      border-radius: 999px;
+    }
+    .win-restart.show { display: block; }
+    canvas {
+      display: block;
+      width: 100%;
+      height: auto;
+      background: linear-gradient(#7fc8d0, #c8dfaa 45%, #436e35 100%);
+    }
+    .note {
+      width: min(1280px, 100%);
+      color: rgba(255,255,255,0.84);
+      line-height: 1.7;
+      font-size: 0.95rem;
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="toolbar">
+      <div class="hud">
+        <div class="pill" id="scoreText">分數：0</div>
+        <div class="pill" id="lifeText">生命：3</div>
+        <div class="pill" id="levelText">題目：1 / 10</div>
+      </div>
+      <div class="btns">
+        <button class="start" id="startBtn">開始遊戲</button>
+        <button class="restart" id="restartBtn">重新開始</button>
+      </div>
+    </div>
+
+    <div class="stage">
+      <canvas id="gameCanvas" width="1280" height="820"></canvas>
+      <button class="win-restart" id="winRestartBtn">重新開始</button>
+    </div>
+
+    <div class="note">
+      操作：A / D 或 ← / → 移動，W / ↑ / 空白鍵跳躍。從地面跳起來碰撞正確答案，答案箱會消失並開出通道；答錯或頂到磚塊不會有反應。
+    </div>
+  </div>
+
+  <script>
+    const canvas = document.getElementById('gameCanvas');
+    const ctx = canvas.getContext('2d');
+    const scoreText = document.getElementById('scoreText');
+    const lifeText = document.getElementById('lifeText');
+    const levelText = document.getElementById('levelText');
+    const startBtn = document.getElementById('startBtn');
+    const restartBtn = document.getElementById('restartBtn');
+    const winRestartBtn = document.getElementById('winRestartBtn');
+
+    const W = canvas.width;
+    const H = canvas.height;
+    const keys = {};
+
+    const BRICK_W = 46;
+    const BRICK_H = 36;
+    const BOX_W = 82;
+    const BOX_H = 74;
+
+    const groundY = 742;
+    const gateY = 570;
+    const upperPlatformY = 500;
+
+    const player = {
+      x: 610,
+      y: groundY - 58,
+      w: 38,
+      h: 58,
+      vx: 0,
+      vy: 0,
+      speed: 5.2,
+      jump: 18.6,
+      onGround: false,
+      face: 1
+    };
+
+    const levels = [
+      { question: '第 1 題：一般成人每週建議至少多少中等強度身體活動？', correct: 1, options: ['30 分鐘', '150 分鐘', '60 分鐘', '300 分鐘'], explain: '成人每週建議至少 150 分鐘中等強度身體活動。' },
+      { question: '第 2 題：多數成人每日建議睡眠時間最接近哪一項？', correct: 2, options: ['5 小時', '11 小時', '7–9 小時', '3 小時'], explain: '多數成人建議每日睡眠 7–9 小時。' },
+      { question: '第 3 題：哪一項較有助於預防高血壓？', correct: 0, options: ['減少鈉攝取', '高鹽飲食', '長期熬夜', '含糖飲料'], explain: '減少鈉攝取有助於血壓控制。' },
+      { question: '第 4 題：下列哪一項較符合健康飲食？', correct: 3, options: ['常吃炸物', '每天宵夜', '含糖飲料', '蔬果全穀'], explain: '蔬果與全穀類富含營養。' },
+      { question: '第 5 題：每日建議飲水量最接近哪一項？', correct: 1, options: ['500 ml', '1500–2000 ml', '300 ml', '4000 ml'], explain: '一般成人每日建議約 1500–2000 ml。' },
+      { question: '第 6 題：哪種行為有助於心理健康？', correct: 2, options: ['長時間滑手機', '熬夜追劇', '規律運動', '過度工作'], explain: '規律運動有助於減壓與情緒調節。' },
+      { question: '第 7 題：預防流感最有效的方法之一是？', correct: 0, options: ['接種疫苗', '喝可樂', '熬夜', '少洗手'], explain: '接種疫苗能有效預防流感。' },
+      { question: '第 8 題：哪一項屬於良好的飲食習慣？', correct: 1, options: ['暴飲暴食', '定時定量', '只吃零食', '跳過早餐'], explain: '定時定量有助於維持健康。' },
+      { question: '第 9 題：久坐族建議多久起身活動一次？', correct: 2, options: ['3 小時', '不用活動', '30–60 分鐘', '一天一次'], explain: '每 30–60 分鐘起身活動較健康。' },
+      { question: '第 10 題：哪一項有助於維持心血管健康？', correct: 3, options: ['高油飲食', '抽菸', '缺乏運動', '規律運動'], explain: '規律運動有助於心血管健康。' }
+    ];
+
+    let running = false;
+    let finished = false;
+    let currentLevel = 0;
+    let score = 0;
+    let lives = 3;
+    let gateOpened = false;
+    let transitionTimer = 0;
+    let popup = '';
+    let popupTimer = 0;
+    let coinVisible = false;
+    let coinCollected = false;
+    let attempts = 0;
+    let correctAnswers = 0;
+    let wrongAnswers = 0;
+    let bestScore = Number(localStorage.getItem('healthGameBestScore') || 0);
+    const wrongBoxShake = {}; 
+    const particles = []; 
+
+    const coinImage = new Image();
+    coinImage.src = './coin.png'; 
+    let coinImageLoaded = false;
+    coinImage.onload = () => { coinImageLoaded = true; };
+
+    let audioCtx = null;
+    function playTone(freq = 440, duration = 0.08, type = 'sine', volume = 0.08) {
+      try {
+        audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
+        const osc = audioCtx.createOscillator();
+        const gain = audioCtx.createGain();
+        osc.type = type;
+        osc.frequency.value = freq;
+        gain.gain.setValueAtTime(volume, audioCtx.currentTime);
+        gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + duration);
+        osc.connect(gain);
+        gain.connect(audioCtx.destination);
+        osc.start();
+        osc.stop(audioCtx.currentTime + duration);
+      } catch (e) {}
+    }
+
+    function playJumpSound() { playTone(260, 0.07, 'square', 0.045); }
+    function playWrongSound() { playTone(140, 0.12, 'sawtooth', 0.06); }
+    function playCorrectSound() {
+      playTone(520, 0.08, 'sine', 0.06);
+      setTimeout(() => playTone(760, 0.08, 'sine', 0.055), 70);
+    }
+    function playCoinSound() {
+      playTone(880, 0.07, 'triangle', 0.06);
+      setTimeout(() => playTone(1180, 0.08, 'triangle', 0.055), 60);
+    }
+
+    function spawnParticles(x, y, color, count) {
+      for (let i = 0; i < count; i++) {
+        particles.push({
+          x: x, y: y,
+          vx: (Math.random() - 0.5) * 8,
+          vy: (Math.random() - 0.5) * 8,
+          life: 30 + Math.random() * 20,
+          color: color
+        });
+      }
+    }
+
+    function answerBoxes() {
+      const startX = 165;
+      const gap = 142;
+      return levels[currentLevel].options.map((text, i) => ({
+        x: startX + i * (BOX_W + gap),
+        y: gateY - 18,
+        w: BOX_W,
+        h: BOX_H,
+        text,
+        idx: i,
+        removed: gateOpened && i === levels[currentLevel].correct
+      }));
+    }
+
+    function startGame() {
+      winRestartBtn.classList.remove('show');
+      running = true;
+      finished = false;
+      currentLevel = 0;
+      score = 0;
+      lives = 3;
+      gateOpened = false;
+      transitionTimer = 0;
+      coinVisible = false;
+      coinCollected = false;
+      attempts = 0;
+      correctAnswers = 0;
+      wrongAnswers = 0;
+      particles.length = 0;
+      Object.keys(wrongBoxShake).forEach(key => delete wrongBoxShake[key]);
+      setPlayerToGround();
+      setPopup('頂到正確答案箱，箱子會消失並開通往上一層的路。', 180);
+      updateHud();
+    }
+
+    function setPlayerToGround() {
+      player.x = 610;
+      player.y = groundY - player.h;
+      player.vx = 0;
+      player.vy = 0;
+      player.onGround = true;
+    }
+
+    function updateHud() {
+      scoreText.textContent = `分數：${score}`;
+      lifeText.textContent = `生命：${lives}`;
+      levelText.textContent = `題目：${Math.min(currentLevel + 1, levels.length)} / ${levels.length}`;
+    }
+
+    function setPopup(text, frames = 120) {
+      popup = text;
+      popupTimer = frames;
+    }
+
+    function jump() {
+      if (!running || finished || transitionTimer > 0) return;
+      if (player.onGround) {
+        player.vy = -player.jump;
+        player.onGround = false;
+        playJumpSound();
+      }
+    }
+
+    function isCorrectBox(box) {
+      return box.idx === levels[currentLevel].correct;
+    }
+
+    function openGate(box) {
+      gateOpened = true;
+      coinVisible = true;
+      coinCollected = false;
+      attempts += 1;
+      correctAnswers += 1;
+      score += 10;
+      updateHud();
+      setPopup(`答對了！${levels[currentLevel].explain} 請撿取金幣進入下一題。`, 180);
+      playCorrectSound();
+      spawnParticles(box.x + box.w / 2, box.y + box.h / 2, '#89ff4d', 18);
+      player.y = box.y + box.h + 2;
+      player.vy = -17.2;
+    }
+
+    function coinRect() {
+      return { x: 610, y: upperPlatformY - 62, w: 46, h: 46 };
+    }
+
+    function collectCoin() {
+      if (!coinVisible || coinCollected || finished) return;
+      const coin = coinRect();
+      if (player.x < coin.x + coin.w && player.x + player.w > coin.x &&
+          player.y < coin.y + coin.h && player.y + player.h > coin.y) {
+        coinCollected = true;
+        score += 50;
+        playCoinSound();
+        spawnParticles(coin.x + coin.w / 2, coin.y + coin.h / 2, '#ffd700', 20);
+        updateHud();
+        transitionTimer = 100;
+      }
+    }
+
+    function checkLevelTransition() {
+      if (transitionTimer > 0) {
+        transitionTimer--;
+        if (transitionTimer === 0) {
+          currentLevel++;
+          if (currentLevel >= levels.length) {
+            finished = true;
+            running = false;
+            winRestartBtn.classList.add('show');
+          } else {
+            gateOpened = false;
+            coinVisible = false;
+            coinCollected = false;
+            setPlayerToGround();
+            updateHud();
+          }
+        }
+      }
+    }
+
+    function update() {
+      if (!running) return;
+
+      // 移動邏輯
+      if (keys['KeyA'] || keys['ArrowLeft']) player.x -= player.speed;
+      if (keys['KeyD'] || keys['ArrowRight']) player.x += player.speed;
+
+      // 橫向判定
+      if (player.x < 0) player.x = 0;
+      if (player.x + player.w > W) player.x = W - player.w;
+
+      // 重力邏輯
+      player.vy += 0.8;
+      player.y += player.vy;
+
+      // 地面判定
+      if (player.y + player.h >= groundY) {
+        player.y = groundY - player.h;
+        player.vy = 0;
+        player.onGround = true;
+      } else {
+        player.onGround = false;
+      }
+
+      // 平台判定
+      if (gateOpened && player.vy > 0) {
+         if (player.y + player.h >= upperPlatformY && player.y + player.h <= upperPlatformY + 20) {
+            player.y = upperPlatformY - player.h;
+            player.vy = 0;
+            player.onGround = true;
+         }
+      }
+
+      // 答案箱碰撞判定（從下方頂撞）
+      if (!gateOpened) {
+        const boxes = answerBoxes();
+        for (let box of boxes) {
+          if (box.removed) continue;
+          if (player.x < box.x + box.w && player.x + player.w > box.x &&
+              player.y < box.y + box.h && player.y + player.h > box.y) {
+            if (player.vy < 0 && player.y - player.vy >= box.y + box.h) {
+              player.y = box.y + box.h;
+              player.vy = 0;
+              if (isCorrectBox(box)) {
+                openGate(box);
+              } else {
+                playWrongSound();
+                wrongBoxShake[box.idx] = 20;
+              }
+            }
+          }
+        }
+      }
+
+      collectCoin();
+      checkLevelTransition();
+
+      // 粒子更新
+      for (let i = particles.length - 1; i >= 0; i--) {
+        let p = particles[i];
+        p.x += p.vx;
+        p.y += p.vy;
+        p.life--;
+        if (p.life <= 0) particles.splice(i, 1);
+      }
+      
+      if (popupTimer > 0) popupTimer--;
+    }
+
+    function draw() {
+      // 清空畫面並繪製背景
+      ctx.clearRect(0, 0, W, H);
+      
+      // 繪製地面
+      ctx.fillStyle = '#436e35';
+      ctx.fillRect(0, groundY, W, H - groundY);
+
+      // 繪製上層通道平台
+      if (gateOpened) {
+        ctx.fillStyle = 'rgba(255,255,255,0.2)';
+        ctx.fillRect(0, upperPlatformY, W, 10);
+      }
+
+      // 繪製題目
+      if (!finished) {
+        ctx.fillStyle = '#fff';
+        ctx.font = 'bold 32px "Noto Sans TC", sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText(levels[currentLevel]?.question || "", W / 2, 180);
+      }
+
+      // 繪製答案箱
+      if (!gateOpened && !finished) {
+        const boxes = answerBoxes();
+        for (let box of boxes) {
+          if (box.removed) continue;
+          let bx = box.x;
+          if (wrongBoxShake[box.idx] > 0) {
+            bx += (Math.random() - 0.5) * 8;
+            wrongBoxShake[box.idx]--;
+          }
+          ctx.fillStyle = '#f4a261';
+          ctx.fillRect(bx, box.y, box.w, box.h);
+          ctx.strokeStyle = '#e76f51';
+          ctx.lineWidth = 4;
+          ctx.strokeRect(bx, box.y, box.w, box.h);
+          ctx.fillStyle = '#fff';
+          ctx.font = 'bold 20px "Noto Sans TC", sans-serif';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(box.text, bx + box.w / 2, box.y + box.h / 2);
+        }
+      }
+
+      // 繪製金幣
+      if (coinVisible && !coinCollected && !finished) {
+        const coin = coinRect();
+        ctx.fillStyle = '#ffd700';
+        ctx.beginPath();
+        ctx.arc(coin.x + coin.w / 2, coin.y + coin.h / 2, coin.w / 2, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#d4af37';
+        ctx.lineWidth = 4;
+        ctx.stroke();
+      }
+
+      // 繪製角色
+      if (!finished || transitionTimer > 0) {
+        ctx.fillStyle = '#e76f51';
+        ctx.fillRect(player.x, player.y, player.w, player.h);
+      }
+
+      // 繪製粒子
+      for (let p of particles) {
+        ctx.fillStyle = p.color;
+        ctx.globalAlpha = p.life / 50;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, 4, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.globalAlpha = 1;
+      }
+
+      // 繪製提示框
+      if (popupTimer > 0) {
+        ctx.fillStyle = 'rgba(0, 0, 0, 0.75)';
+        ctx.fillRect(W / 2 - 400, 240, 800, 60);
+        ctx.fillStyle = '#fff';
+        ctx.font = '22px "Noto Sans TC", sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(popup, W / 2, 270);
+      }
+
+      // 繪製遊戲結束畫面
+      if (finished && currentLevel >= levels.length) {
+        ctx.fillStyle = "rgba(0, 0, 0, 0.75)";
+        ctx.fillRect(0, 0, W, H);
+        ctx.fillStyle = "#FFD700";
+        ctx.font = 'bold 54px "Noto Sans TC", sans-serif';
+        ctx.textAlign = "center";
+        ctx.fillText("遊戲結束，恭喜獲得所有金幣！", W / 2, H / 2 - 40);
+      }
+    }
+
+    function gameLoop() {
+      update();
+      draw();
+      requestAnimationFrame(gameLoop);
+    }
+
+    // 事件綁定
+    window.addEventListener('keydown', (e) => {
+      keys[e.code] = true;
+      if (e.code === 'KeyW' || e.code === 'ArrowUp' || e.code === 'Space') {
+        jump();
+        e.preventDefault();
+      }
+    });
+
+    window.addEventListener('keyup', (e) => {
+      keys[e.code] = false;
+    });
+
+    startBtn.addEventListener('click', startGame);
+    restartBtn.addEventListener('click', startGame);
+    winRestartBtn.addEventListener('click', () => {
+      winRestartBtn.classList.remove('show');
+      startGame();
+    });
+
+    // 啟動主迴圈與初始化 UI
+    updateHud();
+    requestAnimationFrame(gameLoop);
+  </script>
+</body>
+</html>
